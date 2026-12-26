@@ -162,13 +162,15 @@ describe('run limits', () => {
       expect(model.callCount).toBe(1);
     });
 
-    // #316: LangGraph watches the caller's signal, whatever the run's own.
+    // #316 and #350: a nested run and its model stop with either signal.
     it.each([
-      ['no signal', undefined],
-      ['a signal of its own', new AbortController().signal],
+      { source: 'caller', own: false },
+      { source: 'caller', own: true },
+      { source: 'inner', own: true },
     ])(
-      "stops an agent run from a tool, with %s, on its caller's signal",
-      async (_, own) => {
+      'stops a nested model on the $source signal (own signal: $own)',
+      async ({ source, own }) => {
+        const caller = new AbortController();
         const controller = new AbortController();
         const reason = new Error('client left');
         const innerErrors: RunErrorEvent[] = [];
@@ -181,7 +183,7 @@ describe('run limits', () => {
           @Tool({ description: 'Asks the inner agent.' })
           async ask(@ToolParam({ name: 'q' }) q: string): Promise<string> {
             inner = this.agent
-              .run(q, { signal: own })
+              .run(q, { signal: own ? controller.signal : undefined })
               .catch((error: unknown) => error);
             await inner;
             return 'asked';
@@ -190,7 +192,7 @@ describe('run limits', () => {
 
         const innerModel = fakeModel()
           .respond(() => {
-            controller.abort(reason);
+            (source === 'inner' ? controller : caller).abort(reason);
             return addCall();
           })
           .respond(new AIMessage('3'));
@@ -217,7 +219,7 @@ describe('run limits', () => {
               name: 'OUTER',
               model: fakeModel()
                 .respondWithTools([{ name: 'ask', args: { q: '1 + 2?' } }])
-                .respond(new AIMessage('never')),
+                .respond(new AIMessage('done')),
               tools: [AskModule],
             }),
           ],
@@ -226,11 +228,14 @@ describe('run limits', () => {
           .compile();
         await app.init();
 
-        await expect(
-          app
-            .get<Agent>(getAgentToken('OUTER'))
-            .run('go', { signal: controller.signal }),
-        ).rejects.toThrow(AgentAbortedError);
+        const outer = app
+          .get<Agent>(getAgentToken('OUTER'))
+          .run('go', { signal: caller.signal });
+        if (source === 'inner') {
+          await expect(outer).resolves.toMatchObject({ output: 'done' });
+        } else {
+          await expect(outer).rejects.toThrow(AgentAbortedError);
+        }
         const error = await inner;
         expect(error).toBeInstanceOf(AgentAbortedError);
         expect(error).toMatchObject({
@@ -240,6 +245,10 @@ describe('run limits', () => {
         });
         expect(innerErrors).toEqual([expect.objectContaining({ error })]);
         expect(innerModel.callCount).toBe(1);
+        expect(innerModel.calls[0].options.signal).toMatchObject({
+          aborted: true,
+          reason,
+        });
       },
     );
 

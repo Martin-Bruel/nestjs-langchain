@@ -1,3 +1,4 @@
+import { setImmediate } from 'node:timers/promises';
 import { consumeCallback } from '@langchain/core/callbacks/promises';
 import { AIMessage, BaseMessage } from '@langchain/core/messages';
 import { fakeModel } from '@langchain/core/testing';
@@ -410,17 +411,28 @@ describe('run context', () => {
       expect(signals[0]?.aborted).toBe(false);
     });
 
-    it("hands a nested agent's tools a signal aborting with the caller's", async () => {
+    it.each([
+      { source: 'caller', own: false },
+      { source: 'caller', own: true },
+      { source: 'inner', own: true },
+    ])('$source stops the nested tool (own: $own)', async ({ source, own }) => {
+      const caller = new AbortController();
       const controller = new AbortController();
-      let innerSignal: AbortSignal | undefined;
+      const reason = new Error('cancelled');
+      let stoppedWith: unknown;
 
       @Injectable()
       class WatchService {
         @Tool({ description: 'Watches.' })
-        watch(@ToolContext() { signal }: ToolCallContext): string {
-          innerSignal = signal;
-          controller.abort();
-          return 'ok';
+        watch(@ToolContext() { signal }: ToolCallContext): Promise<string> {
+          const work = setImmediate('done', { signal }).catch(
+            (error: unknown) => {
+              stoppedWith = error;
+              return 'stopped';
+            },
+          );
+          (source === 'inner' ? controller : caller).abort(reason);
+          return work;
         }
       }
 
@@ -433,7 +445,9 @@ describe('run context', () => {
 
         @Tool({ description: 'Asks the inner agent.' })
         async ask(@ToolParam({ name: 'q' }) q: string): Promise<string> {
-          await this.inner.run(q).catch(() => undefined);
+          await this.inner
+            .run(q, { signal: own ? controller.signal : undefined })
+            .catch(() => undefined);
           return 'asked';
         }
       }
@@ -457,9 +471,9 @@ describe('run context', () => {
           AskModule,
           LangChainModule.register({
             name: 'OUTER',
-            model: fakeModel().respondWithTools([
-              { name: 'ask', args: { q: '?' } },
-            ]),
+            model: fakeModel()
+              .respondWithTools([{ name: 'ask', args: { q: '?' } }])
+              .respond(new AIMessage('done')),
             tools: [AskModule],
           }),
         ],
@@ -468,12 +482,15 @@ describe('run context', () => {
         .compile();
       await app.init();
 
-      await app
+      const outer = app
         .get<Agent>(getAgentToken('OUTER'))
-        .run('go', { signal: controller.signal })
-        .catch(() => undefined);
-
-      expect(innerSignal?.aborted).toBe(true);
+        .run('go', { signal: caller.signal });
+      if (source === 'inner') {
+        await expect(outer).resolves.toMatchObject({ output: 'done' });
+      } else {
+        await expect(outer).rejects.toThrow('aborted');
+      }
+      expect(stoppedWith).toMatchObject({ cause: reason });
     });
   });
 
