@@ -350,6 +350,10 @@ export class Agent implements OnModuleInit {
       );
     }
 
+    const { signal, ...options } = run;
+    // With both signals, stoppingSignal combines them. Clear LangGraph's
+    // inherited signals only then, or it prefers the caller's alone. See #350.
+    const combined = signal && signal !== stopping;
     const state: AgentState = await this.#graph.invoke(
       { messages: [{ role: 'user', content: input }] },
       {
@@ -357,8 +361,13 @@ export class Agent implements OnModuleInit {
           this.runHandler(stopping, graph),
           ...(this.options.callbacks ?? []),
         ]),
-        configurable: { ...outputConfig(output), ...aside.config },
-        ...run,
+        configurable: {
+          ...outputConfig(output),
+          ...aside.config,
+          ...(combined && { __pregel_abort_signals: undefined }),
+        },
+        ...options,
+        signal: combined ? stopping : signal,
       },
     );
     const { messages } = state;
