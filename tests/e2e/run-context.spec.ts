@@ -4,6 +4,7 @@ import { fakeModel } from '@langchain/core/testing';
 import { Injectable, Module } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { z } from 'zod';
+import * as mini from 'zod/mini';
 import {
   Agent,
   AgentContextError,
@@ -538,6 +539,24 @@ describe('run context', () => {
       );
       expect(model.callCount).toBe(0);
       expect(errors).toMatchObject([{ error: { name: 'AgentContextError' } }]);
+    });
+
+    it('reports a context rejected by a nested zod/mini schema before the model', async () => {
+      const model = fakeModel();
+      const agent = await bootChecked(model, [MathModule], {
+        contextSchema: z.object({
+          caller: mini.object({ userId: mini.string() }),
+        }),
+      });
+
+      const run = agent.run('1 + 2?', { context: { caller: { userId: 42 } } });
+
+      await expect(run).rejects.toThrow(AgentContextError);
+      await expect(run).rejects.toThrow(
+        "The agent's run context does not match its `contextSchema`: " +
+          '✖ Invalid input: expected string, received number → at caller.userId',
+      );
+      expect(model.callCount).toBe(0);
     });
 
     // #346: quadratic on a run of whitespace that holds no newline.

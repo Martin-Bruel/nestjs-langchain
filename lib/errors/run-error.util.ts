@@ -1,3 +1,4 @@
+import { isInteropZodError } from '@langchain/core/utils/types';
 import z from 'zod';
 import { AgentAbortedError } from './agent-aborted.error.js';
 import { AgentContextError } from './agent-context.error.js';
@@ -28,11 +29,6 @@ interface FailedRun {
   /** Whether the graph started, after LangChain's check of the context. */
   started: boolean;
 }
-
-// By its issues: LangChain throws the schema's own error, from the Zod copy
-// that built it.
-const isZodError = (error: unknown): error is z.core.$ZodError =>
-  error instanceof Error && 'issues' in error && Array.isArray(error.issues);
 
 /**
  * The `AgentRunError` `run()` throws for what the agent's graph threw.
@@ -70,9 +66,14 @@ export const toRunError = (
 
   // LangChain checks the context before the graph starts; a Zod error from
   // the model, a tool or the output comes after. See #336, #369.
-  if (validatesContext && !started && isZodError(cause)) {
+  if (validatesContext && !started && isInteropZodError(cause)) {
+    // By its issues: LangChain throws the schema's own error, from the Zod copy
+    // that built it.
     const message = hasContext
-      ? contextInvalid(prefix, oneLine(z.prettifyError(cause)))
+      ? contextInvalid(
+          prefix,
+          oneLine(z.prettifyError(cause as z.core.$ZodError)),
+        )
       : contextRequired(prefix);
 
     return new AgentContextError(message, agent, { cause });
