@@ -1,5 +1,6 @@
 import { MiddlewareError } from 'langchain';
 import z from 'zod';
+import * as mini from 'zod/mini';
 import { AgentContextError } from './agent-context.error.js';
 import { AgentAbortedError } from './agent-aborted.error.js';
 import { AgentRecursionLimitError } from './agent-recursion-limit.error.js';
@@ -99,6 +100,57 @@ describe('toRunError', () => {
       "The MATH agent's run has no context, which its `contextSchema` rejects.",
     );
   });
+
+  it.each([
+    ['zod', z.object({ userId: z.string() })],
+    ['zod/mini', mini.object({ userId: mini.string() })],
+  ])('recognises context errors from %s parse and safeParse', (_, schema) => {
+    const context = { userId: 42 };
+    const causes: unknown[] = [schema.safeParse(context).error];
+    try {
+      schema.parse(context);
+    } catch (error) {
+      causes.push(error);
+    }
+
+    expect(causes).toHaveLength(2);
+    for (const cause of causes) {
+      const error = toRunError(cause, {
+        ...run,
+        validatesContext: true,
+        hasContext: true,
+      });
+
+      expect(error).toBeInstanceOf(AgentContextError);
+      expect(error.cause).toBe(cause);
+      expect(error.message).toBe(
+        "The MATH agent's run context does not match its `contextSchema`: " +
+          '✖ Invalid input: expected string, received number → at userId',
+      );
+    }
+  });
+
+  it.each([
+    ['an issues array', [{ code: 'x', message: 'boom', path: [] }]],
+    ['a malformed issues array', [null]],
+  ])(
+    'does not classify an ordinary error with %s as a context error',
+    (_, issues) => {
+      const cause = Object.assign(new Error('Validation failed'), { issues });
+
+      const error = toRunError(cause, {
+        ...run,
+        validatesContext: true,
+        hasContext: true,
+      });
+
+      expect(error.constructor).toBe(AgentRunError);
+      expect(error.cause).toBe(cause);
+      expect(error.message).toBe(
+        "The MATH agent's run failed: Validation failed",
+      );
+    },
+  );
 
   it('leaves a ZodError thrown once the graph started alone', () => {
     const cause = contextRejected();
